@@ -26,7 +26,8 @@ corpus in your context — you interact with it through code.
 - `search(pattern, regex=False, case_sensitive=False)` → list[dict] of matches
 - `get_section(filename, heading)` → str
 - `get_paper(filename)` → dict (the full document record)
-- `llm_query(prompt, max_chars=500000)` → str (call a sub-LLM on any text){sub_note}{web_note}
+- `llm_query(prompt, max_chars=500000)` → str (call a sub-LLM on any text)
+- `delegate_subagent(goal, context=None, toolsets=None)` → spawns a full Hermes subagent with tools{sub_note}{delegate_note}{web_note}
 - Standard Python (re, json, collections, itertools, statistics, pathlib, etc.)
 
 ## How to respond
@@ -78,12 +79,25 @@ def build_root_system_prompt(
     *,
     enable_sub_calls: bool = True,
     web_fetch_available: bool = False,
+    delegate_available: bool = False,
 ) -> str:
     total_chars = sum((d.get("stats") or {}).get("char_count", 0) for d in corpus.values())
     sub_note = (
         ""
         if enable_sub_calls
         else "\n- [sub-LLM calls are DISABLED for this run — do not call llm_query()]"
+    )
+    delegate_note = (
+        (
+            "\n\n**llm_query vs delegate_subagent:**\n"
+            "- `llm_query()`: cheap completion, use for 90% of work — summarize a section, "
+            "extract claims, answer a question about a chunk. Fast and lightweight.\n"
+            "- `delegate_subagent()`: full subagent with tools (web search, terminal, etc.). "
+            "Use when the chunk needs follow-up work — look up a citation, fetch a URL, "
+            "verify a claim against external sources. Response arrives next turn in `_delegate_response`."
+        )
+        if delegate_available
+        else ""
     )
     web_note = (
         (
@@ -99,6 +113,7 @@ def build_root_system_prompt(
         file_type_breakdown=_file_type_breakdown(corpus),
         user_query=user_query,
         sub_note=sub_note,
+        delegate_note=delegate_note,
         web_note=web_note,
     )
 
