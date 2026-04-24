@@ -137,10 +137,21 @@ Inside the kernel, the root model has:
 | `search(pattern, regex=False, case_sensitive=False, ...)` | `-> list[dict]` | Match with context |
 | `get_section(filename, heading)` | `-> str` | Fetch a specific section |
 | `get_paper(filename)` | `-> dict` | Full document record |
-| `llm_query(prompt, max_chars=500_000)` | `-> str` | Sub-LLM call on any text |
+| `llm_query(prompt, max_chars=500_000)` | `-> str` | Sub-LLM call on any text (cheap completion) |
+| `delegate_subagent(goal, context, toolsets)` | `-> None` | Full Hermes subagent with tools (response in `_delegate_response` next turn) |
 | `fetch_url(url, timeout=60)` | `-> str` | Fetch a URL as markdown (Cloudflare/Jina) |
 | `ingest_url(url, timeout=60)` | `-> str` | Fetch + add to `corpus` in-memory (non-persistent) |
 | standard library | — | `re`, `json`, `collections`, etc. |
+
+### Two-tier LLM calls
+
+- **`llm_query()`**: Cheap completion for 90% of work — summarize sections, extract
+  claims, answer questions about chunks. Fast, lightweight, no tool access.
+- **`delegate_subagent()`**: Full Hermes subagent with tool access (web search,
+  terminal, browser, etc.). Use when a chunk needs follow-up work: look up a
+  citation, fetch a URL, verify against external sources. Response arrives next
+  turn in `_delegate_response`. Only available when running under Hermes with a
+  delegate callback configured.
 
 `fetch_url` and `ingest_url` are advertised in the system prompt only when
 Cloudflare or Jina credentials are present. `ingest_url` is live-only — to

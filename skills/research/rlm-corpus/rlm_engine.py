@@ -120,11 +120,13 @@ class RLMEngine:
         root_llm: LLMClient,
         sub_llm_spec: dict[str, Any],
         config: RLMConfig,
+        delegate_callback: callable | None = None,
     ) -> None:
         self.corpus = corpus
         self.root_llm = root_llm
         self.sub_llm_spec = sub_llm_spec  # passed into the kernel, not used here
         self.config = config
+        self._delegate_callback = delegate_callback  # callable(goal, context, toolsets) -> str
 
         self._km = None  # jupyter KernelManager
         self._kc = None  # jupyter KernelClient
@@ -378,6 +380,39 @@ class RLMEngine:
                 }}
                 return url
 
+            # --- Hermes subagent delegation (file-based IPC, processed between turns) ---
+            _delegate_request = None
+            _delegate_response = None
+            _DELEGATE_MARKER = "__RLM_DELEGATE_REQUEST__"
+
+            def delegate_subagent(goal, context=None, toolsets=None):
+                \"\"\"Request a Hermes subagent to handle a task requiring tools/reasoning.
+
+                Unlike llm_query() which is a cheap completion, this spawns a full
+                subagent with tool access. Use for tasks that need follow-up work:
+                looking up citations, fetching URLs, running commands, complex reasoning.
+
+                The call is processed AFTER this REPL block completes. The response
+                will be available in `_delegate_response` on the next turn.
+
+                Args:
+                    goal: What the subagent should accomplish (be specific and self-contained)
+                    context: Background info the subagent needs (optional)
+                    toolsets: List of toolsets to enable, e.g. ['web', 'terminal'] (optional)
+
+                Returns:
+                    None immediately. Check `_delegate_response` next turn.
+                \"\"\"
+                global _delegate_request
+                _delegate_request = {{
+                    "goal": goal,
+                    "context": context,
+                    "toolsets": toolsets or ["web"],
+                }}
+                print(_DELEGATE_MARKER)
+                print(f"Delegation queued: {{goal[:100]}}...")
+                return None
+
             print("RLM kernel ready:", len(corpus), "docs,", sum((d.get('stats') or {{}}).get('char_count', 0) for d in corpus.values()), "chars")
             """
         )
@@ -442,6 +477,38 @@ class RLMEngine:
         result = self._exec(code, timeout=30)
         return result.output
 
+    def _handle_delegation(self) -> str | None:
+        """Extract delegation request from kernel, call delegate_callback, inject response."""
+        if not self._delegate_callback:
+            return None
+
+        # Fetch the request from the kernel
+        fetch_code = "import json; print(json.dumps(_delegate_request) if _delegate_request else 'null')"
+        result = self._exec(fetch_code, timeout=10)
+        if not result.ok or result.output.strip() == "null":
+            return None
+
+        try:
+            import json
+            request = json.loads(result.output.strip())
+        except (json.JSONDecodeError, ValueError):
+            return f"[delegation error: could not parse request: {result.output[:200]}]"
+
+        goal = request.get("goal", "")
+        context = request.get("context")
+        toolsets = request.get("toolsets", ["web"])
+
+        try:
+            response = self._delegate_callback(goal, context, toolsets)
+        except Exception as e:
+            response = f"[delegation error: {e}]"
+
+        # Clear the request and inject the response into the kernel
+        inject_code = f"_delegate_request = None; _delegate_response = {response!r}"
+        self._exec(inject_code, timeout=10)
+
+        return response
+
     # ---- main loop -------------------------------------------------------
 
     def answer(self, query: str) -> dict[str, Any]:
@@ -450,6 +517,7 @@ class RLMEngine:
             query,
             enable_sub_calls=self.config.enable_sub_calls,
             web_fetch_available=self.config.has_web_fetcher_credentials(),
+            delegate_available=self._delegate_callback is not None,
         )
         messages: list[ChatMessage] = []
         trajectory: list[dict[str, Any]] = []
@@ -493,12 +561,22 @@ class RLMEngine:
                 continue
 
             result = self._exec(code)
+
+            # Check for delegate_subagent() request
+            delegate_result = None
+            if "__RLM_DELEGATE_REQUEST__" in result.output and self._delegate_callback:
+                delegate_result = self._handle_delegation()
+
             feedback_lines = ["REPL output:"]
-            if result.output:
-                feedback_lines.append(result.output)
+            # Strip the marker from output shown to model
+            clean_output = result.output.replace("__RLM_DELEGATE_REQUEST__\n", "")
+            if clean_output:
+                feedback_lines.append(clean_output)
             if result.error:
                 feedback_lines.append("TRACEBACK:\n" + result.error)
-            if not result.output and not result.error:
+            if delegate_result is not None:
+                feedback_lines.append(f"\n[Subagent completed]\n{delegate_result}")
+            if not clean_output and not result.error and delegate_result is None:
                 feedback_lines.append("(no output)")
             feedback = "\n".join(feedback_lines)
             messages.append(ChatMessage(role="user", content=feedback))
@@ -507,6 +585,7 @@ class RLMEngine:
                 "role": "user",
                 "content": feedback,
                 "ok": result.ok,
+                "delegate_result": delegate_result,
             })
 
         return {
