@@ -73,6 +73,12 @@ class RLMConfig:
     sub_model: str = field(
         default_factory=lambda: os.environ.get("RLM_SUB_MODEL", "claude-haiku-4-5")
     )
+    root_llm_endpoint: str = field(
+        default_factory=lambda: os.environ.get("RLM_ROOT_ENDPOINT", "anthropic")
+    )
+    root_llm_base_url: str | None = field(
+        default_factory=lambda: os.environ.get("RLM_ROOT_BASE_URL") or None
+    )
     sub_llm_endpoint: str = field(
         default_factory=lambda: os.environ.get("RLM_SUB_ENDPOINT", "anthropic")
     )
@@ -111,8 +117,9 @@ class RLMConfig:
 
     def describe(self) -> str:
         return (
-            f"RLMConfig(root={self.root_model}, sub={self.sub_model} via "
-            f"{self.sub_llm_endpoint}, iters<={self.max_iterations}, "
+            f"RLMConfig(root={self.root_model} via {self.root_llm_endpoint}, "
+            f"sub={self.sub_model} via {self.sub_llm_endpoint}, "
+            f"iters<={self.max_iterations}, "
             f"sub_calls={'on' if self.enable_sub_calls else 'off'}, "
             f"web_fetcher={self.web_fetcher})"
         )
