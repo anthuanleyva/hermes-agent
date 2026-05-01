@@ -106,7 +106,11 @@ def run_query(
 
     log.info("loaded %d docs; %s", len(corpus), config.describe())
 
-    root = make_client(config.sub_llm_endpoint, config.root_model)
+    root = make_client(
+        config.root_llm_endpoint,
+        config.root_model,
+        base_url=config.root_llm_base_url,
+    )
     sub_spec = {
         "endpoint": config.sub_llm_endpoint,
         "model": config.sub_model,
